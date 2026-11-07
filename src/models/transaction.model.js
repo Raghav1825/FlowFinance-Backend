@@ -41,6 +41,9 @@ const transactionSchema = new Schema(
             type:Schema.Types.ObjectId,
             ref:"User"
         },
+        bill_image:{
+            type:String,
+        },
         splitType:{
             type:String,
             enum:['EQUAL', 'EXACT', 'PERCENTAGE']
