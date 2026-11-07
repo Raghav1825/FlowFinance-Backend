@@ -18,11 +18,15 @@ app.use(cookieParser());
 import userRouter from "./routes/user.routes.js";
 import categoryRouter from "./routes/category.routes.js";
 import budgetRouter from "./routes/budget.routes.js";
+import transactionRouter from "./routes/transaction.routes.js";
+import goalRouter from "./routes/goal.routes.js";
 
 //routes declaration
 app.use("/api/v1/users", userRouter);
 app.use("/api/v1/categories", categoryRouter);
 app.use("/api/v1/budgets", budgetRouter);
+app.use("/api/v1/transactions", transactionRouter);
+app.use("/api/v1/goals", goalRouter);
 
 
 

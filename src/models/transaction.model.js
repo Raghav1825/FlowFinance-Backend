@@ -41,6 +41,11 @@ const transactionSchema = new Schema(
             type:Schema.Types.ObjectId,
             ref:"User"
         },
+        date:{
+            type:Date,
+            required:[true,"Transaction date is required"],
+            default:Date.now
+        },
         bill_image:{
             type:String,
         },

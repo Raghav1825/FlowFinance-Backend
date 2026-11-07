@@ -139,7 +139,10 @@ const getBudgets = asyncHandler(async (req, res) => {
                         user_id: new mongoose.Types.ObjectId(req.user._id),
                         category_id: new mongoose.Types.ObjectId(categoryId),
                         type: "expense",
-                        createdAt: { $gte: startDate, $lte: endDate }
+                        $or: [
+                            { date: { $gte: startDate, $lte: endDate } },
+                            { date: { $exists: false }, createdAt: { $gte: startDate, $lte: endDate } }
+                        ]
                     }
                 },
                 {
@@ -207,7 +210,10 @@ const getBudgetById = asyncHandler(async (req, res) => {
                 user_id: new mongoose.Types.ObjectId(req.user._id),
                 category_id: new mongoose.Types.ObjectId(categoryId),
                 type: "expense",
-                createdAt: { $gte: startDate, $lte: endDate }
+                $or: [
+                    { date: { $gte: startDate, $lte: endDate } },
+                    { date: { $exists: false }, createdAt: { $gte: startDate, $lte: endDate } }
+                ]
             }
         },
         {
