@@ -20,6 +20,7 @@ import categoryRouter from "./routes/category.routes.js";
 import budgetRouter from "./routes/budget.routes.js";
 import transactionRouter from "./routes/transaction.routes.js";
 import goalRouter from "./routes/goal.routes.js";
+import tripRouter from "./routes/trip.routes.js";
 
 //routes declaration
 app.use("/api/v1/users", userRouter);
@@ -27,6 +28,7 @@ app.use("/api/v1/categories", categoryRouter);
 app.use("/api/v1/budgets", budgetRouter);
 app.use("/api/v1/transactions", transactionRouter);
 app.use("/api/v1/goals", goalRouter);
+app.use("/api/v1/trips", tripRouter);
 
 
 
