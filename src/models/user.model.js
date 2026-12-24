@@ -28,6 +28,10 @@ const userSchema = new Schema(
             type:String,
             trim:true
         },
+        isEmailVerified:{
+            type:Boolean,
+            default:false
+        },
         notification:{
             budgetAlerts: { 
                 type: Boolean, 

@@ -10,7 +10,9 @@
   "author": "Raghav Arora",
   "license": "ISC",
   "dependencies": {
+    "@google/genai": "^3.12.0",
     "bcrypt": "^6.0.0",
+    "cloudinary": "^2.12.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",

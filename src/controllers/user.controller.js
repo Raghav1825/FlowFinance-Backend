@@ -47,6 +47,22 @@ const verifyGoogleToken = async (idToken) => {
     }
 };
 
+// Reusable Helper Function: Generate, Store, and Send 6-Digit OTP
+const sendAndStoreOtp = async (userId, email, purpose = "password_reset") => {
+    const otp = Math.floor(100000 + Math.random() * 900000).toString();
+    const expire_time = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes expiry
+
+    await OTP.deleteMany({ user_id: userId, purpose });
+    await OTP.create({
+        user_id: userId,
+        otp,
+        expire_time,
+        purpose
+    });
+
+    await sendOtpEmail(email, otp, purpose);
+};
+
 // Register User Controller
 const registerUser = asyncHandler(async (req, res) => {
     const { fullName, email, password, authProvider = "email", idToken, googleToken } = req.body;
@@ -76,7 +92,8 @@ const registerUser = asyncHandler(async (req, res) => {
                 fullName: fullName?.trim() || googleName || "Google User",
                 email: normalizedEmail,
                 googleId,
-                authProvider: "google"
+                authProvider: "google",
+                isEmailVerified: true
             });
         }
 
@@ -108,34 +125,121 @@ const registerUser = asyncHandler(async (req, res) => {
     const normalizedEmail = email.trim().toLowerCase();
 
     const existingUser = await User.findOne({ email: normalizedEmail });
-    if (existingUser) {
+    if (existingUser && existingUser.isEmailVerified !== false) {
         throw new ApiError(409, "User with this email already exists");
     }
 
-    // Password is automatically hashed by model's pre('save') hook
-    const user = await User.create({
-        fullName: fullName.trim(),
-        email: normalizedEmail,
-        password,
-        authProvider: "email"
-    });
-
-    const { accessToken, refreshToken } = await generateAccessAndRefreshTokens(user._id);
-    const createdUser = await User.findById(user._id).select("-password -refreshToken");
-
-    if (!createdUser) {
-        throw new ApiError(500, "Something went wrong while registering the user");
+    // Create new unverified user, or refresh details for an existing unverified signup
+    let user;
+    if (existingUser) {
+        existingUser.fullName = fullName.trim();
+        existingUser.password = password;
+        user = await existingUser.save();
+    } else {
+        user = await User.create({
+            fullName: fullName.trim(),
+            email: normalizedEmail,
+            password,
+            authProvider: "email",
+            isEmailVerified: false
+        });
     }
+
+    await sendAndStoreOtp(user._id, normalizedEmail, "email_verification");
 
     return res
         .status(201)
+        .json(
+            new ApiResponse(
+                201,
+                "OTP sent to your email. Please verify your email to complete registration.",
+                { email: normalizedEmail }
+            )
+        );
+});
+
+// Verify Email OTP Controller (completes normal registration and logs user in)
+const verifyEmailOtp = asyncHandler(async (req, res) => {
+    const { email, otp } = req.body;
+
+    if (!email || !otp) {
+        throw new ApiError(400, "Email and OTP are required");
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail });
+
+    if (!user) {
+        throw new ApiError(404, "User not found");
+    }
+
+    if (user.isEmailVerified) {
+        throw new ApiError(400, "Email is already verified");
+    }
+
+    const otpRecord = await OTP.findOne({
+        user_id: user._id,
+        otp: otp.toString().trim(),
+        purpose: "email_verification"
+    });
+
+    if (!otpRecord) {
+        throw new ApiError(400, "Invalid OTP code");
+    }
+
+    if (new Date() > new Date(otpRecord.expire_time)) {
+        await OTP.deleteOne({ _id: otpRecord._id });
+        throw new ApiError(400, "OTP has expired. Please request a new one");
+    }
+
+    user.isEmailVerified = true;
+    await user.save({ validateBeforeSave: false });
+    await OTP.deleteOne({ _id: otpRecord._id });
+
+    const { accessToken, refreshToken } = await generateAccessAndRefreshTokens(user._id);
+    const verifiedUser = await User.findById(user._id).select("-password -refreshToken");
+
+    return res
+        .status(200)
         .cookie("accessToken", accessToken, cookieOptions)
         .cookie("refreshToken", refreshToken, cookieOptions)
         .json(
             new ApiResponse(
-                201,
-                "User registered successfully",
-                { user: createdUser, accessToken, refreshToken }
+                200,
+                "Email verified successfully",
+                { user: verifiedUser, accessToken, refreshToken }
+            )
+        );
+});
+
+// Resend Email Verification OTP Controller
+const resendVerificationOtp = asyncHandler(async (req, res) => {
+    const { email } = req.body;
+
+    if (!email) {
+        throw new ApiError(400, "Email is required");
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+    const user = await User.findOne({ email: normalizedEmail });
+
+    if (!user) {
+        throw new ApiError(404, "User not found");
+    }
+
+    if (user.isEmailVerified) {
+        throw new ApiError(400, "Email is already verified");
+    }
+
+    await sendAndStoreOtp(user._id, normalizedEmail, "email_verification");
+
+    return res
+        .status(200)
+        .json(
+            new ApiResponse(
+                200,
+                "Verification OTP resent successfully to your email",
+                {}
             )
         );
 });
@@ -201,6 +305,10 @@ const loginUser = asyncHandler(async (req, res) => {
 
     if (user.authProvider === "google" && !user.password) {
         throw new ApiError(400, "This account was registered using Google. Please log in with Google.");
+    }
+
+    if (user.isEmailVerified === false) {
+        throw new ApiError(403, "Please verify your email with the OTP sent to your inbox before logging in");
     }
 
     const isPasswordValid = await user.isPasswordCorrect(password);
@@ -304,20 +412,7 @@ const forgotPassword = asyncHandler(async (req, res) => {
         throw new ApiError(404, "User with this email does not exist");
     }
 
-    // Generate 6-digit OTP
-    const otp = Math.floor(100000 + Math.random() * 900000).toString();
-    const expire_time = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes expiry
-
-    // Delete previous OTP records and insert new one
-    await OTP.deleteMany({ user_id: user._id });
-    await OTP.create({
-        user_id: user._id,
-        otp,
-        expire_time
-    });
-
-    // Send OTP email
-    await sendOtpEmail(normalizedEmail, otp);
+    await sendAndStoreOtp(user._id, normalizedEmail, "password_reset");
 
     return res
         .status(200)
@@ -347,7 +442,8 @@ const resetPassword = asyncHandler(async (req, res) => {
 
     const otpRecord = await OTP.findOne({
         user_id: user._id,
-        otp
+        otp,
+        purpose: "password_reset"
     });
 
     if (!otpRecord) {
@@ -479,6 +575,8 @@ const getCurrentUser = asyncHandler(async (req, res) => {
 
 export {
     registerUser,
+    verifyEmailOtp,
+    resendVerificationOtp,
     loginUser,
     logoutUser,
     refreshAccessToken,

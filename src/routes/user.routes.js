@@ -2,6 +2,8 @@ import { Router } from "express";
 import { verifyJWT } from "../middlewares/auth.middleware.js";
 import {
     registerUser,
+    verifyEmailOtp,
+    resendVerificationOtp,
     loginUser,
     logoutUser,
     refreshAccessToken,
@@ -17,6 +19,8 @@ const router = Router();
 
 // Unsecured / Public routes
 router.route("/register").post(registerUser);
+router.route("/verify-email").post(verifyEmailOtp);
+router.route("/resend-verification-otp").post(resendVerificationOtp);
 router.route("/login").post(loginUser);
 router.route("/refresh-token").post(refreshAccessToken);
 router.route("/forgot-password").post(forgotPassword);

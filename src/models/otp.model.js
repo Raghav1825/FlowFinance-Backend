@@ -14,6 +14,11 @@ const otpSchema = new Schema(
         expire_time:{
             type:Date,
             required:true
+        },
+        purpose:{
+            type:String,
+            enum:['email_verification', 'password_reset'],
+            default:'password_reset'
         }
     },
     {timestamps:true}
