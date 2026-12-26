@@ -279,10 +279,14 @@ const updateGoal = asyncHandler(async (req, res) => {
         updates.status = normalizedStatus;
     }
 
-    // Auto-update status if target reached and not manually set to cancelled
+    // Auto-update status based on currentTotal vs finalTarget (unless manually cancelled or explicitly overridden)
     const finalTarget = updates.targetAmount || goal.targetAmount;
-    if (!updates.status && goal.currentTotal >= finalTarget && goal.status !== "cancelled") {
-        updates.status = "completed";
+    if (!updates.status && goal.status !== "cancelled") {
+        if (goal.currentTotal >= finalTarget) {
+            updates.status = "completed";
+        } else if (goal.status === "completed") {
+            updates.status = "in_progress";
+        }
     }
 
     Object.assign(goal, updates);
