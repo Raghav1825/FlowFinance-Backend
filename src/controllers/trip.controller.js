@@ -6,7 +6,35 @@ import { Trip } from "../models/trip.model.js";
 import { Transaction } from "../models/transaction.model.js";
 import { Settlement } from "../models/settlement.model.js";
 import { Category } from "../models/category.model.js";
+import { User } from "../models/user.model.js";
 import { simplifyDebts } from "../utils/simplifyDebts.js";
+
+// Helper to resolve a member identifier (either MongoDB ObjectId or email) into a user ID string
+const resolveMemberId = async (identifier) => {
+    if (typeof identifier !== "string" || !identifier.trim()) {
+        throw new ApiError(400, "Each member must be a valid email or user ID");
+    }
+
+    const value = identifier.trim();
+
+    if (value.includes("@")) {
+        const user = await User.findOne({ email: value.toLowerCase() }).select("_id");
+        if (!user) {
+            throw new ApiError(404, `No registered user found with email: ${value}`);
+        }
+        return user._id.toString();
+    }
+
+    if (!mongoose.isValidObjectId(value)) {
+        throw new ApiError(400, `Invalid member ID or email: ${value}`);
+    }
+
+    const user = await User.findById(value).select("_id");
+    if (!user) {
+        throw new ApiError(404, `No registered user found with ID: ${value}`);
+    }
+    return user._id.toString();
+};
 
 const VALID_TRIP_STATUSES = ["planned", "ongoing", "completed", "cancelled"];
 const VALID_SPLIT_TYPES = ["EQUAL", "EXACT", "PERCENTAGE"];
@@ -76,16 +104,14 @@ const createTrip = asyncHandler(async (req, res) => {
     }
 
     if (!Array.isArray(members)) {
-        throw new ApiError(400, "members must be an array of user IDs");
+        throw new ApiError(400, "members must be an array of emails or user IDs");
     }
 
-    // Deduplicate member IDs and always include the creator (req.user._id)
+    // Resolve emails/IDs, deduplicate, and always include the creator (req.user._id)
     const memberIdSet = new Set([req.user._id.toString()]);
-    for (const memberId of members) {
-        if (!mongoose.isValidObjectId(memberId)) {
-            throw new ApiError(400, `Invalid member ID: ${memberId}`);
-        }
-        memberIdSet.add(memberId.toString());
+    for (const member of members) {
+        const resolvedId = await resolveMemberId(member);
+        memberIdSet.add(resolvedId);
     }
 
     const trip = await Trip.create({
@@ -684,9 +710,59 @@ const settleUp = asyncHandler(async (req, res) => {
         );
 });
 
+// @desc    Add a member to an existing trip by email or user ID
+// @route   POST /api/v1/trips/:tripId/members
+// @access  Private
+const addTripMember = asyncHandler(async (req, res) => {
+    const { tripId } = req.params;
+    const { email, user_id } = req.body;
+    const identifier = email || user_id;
+
+    if (!mongoose.isValidObjectId(tripId)) {
+        throw new ApiError(400, "Invalid trip ID");
+    }
+
+    if (!identifier) {
+        throw new ApiError(400, "email or user_id is required");
+    }
+
+    const trip = await Trip.findById(tripId);
+    if (!trip) {
+        throw new ApiError(404, "Trip not found");
+    }
+
+    if (!isTripMember(trip, req.user._id)) {
+        throw new ApiError(403, "You are not a member of this trip");
+    }
+
+    const resolvedId = await resolveMemberId(identifier);
+
+    if (isTripMember(trip, resolvedId)) {
+        throw new ApiError(409, "User is already a member of this trip");
+    }
+
+    trip.members.push(resolvedId);
+    await trip.save();
+
+    const updatedTrip = await Trip.findById(tripId)
+        .populate("admin", "fullName email")
+        .populate("members", "fullName email");
+
+    return res
+        .status(200)
+        .json(
+            new ApiResponse(
+                200,
+                "Member added to trip successfully",
+                updatedTrip
+            )
+        );
+});
+
 export {
     createTrip,
     getTrips,
+    addTripMember,
     getTripTransactions,
     splitExpense,
     getTripBalances,

@@ -3,6 +3,7 @@ import { verifyJWT } from "../middlewares/auth.middleware.js";
 import {
     createTrip,
     getTrips,
+    addTripMember,
     getTripTransactions,
     splitExpense,
     getTripBalances,
@@ -18,6 +19,7 @@ router.route("/")
     .post(createTrip)
     .get(getTrips);
 
+router.route("/:tripId/members").post(addTripMember);
 router.route("/:tripId/transactions").get(getTripTransactions);
 router.route("/:tripId/expenses").post(splitExpense);
 router.route("/:tripId/balances").get(getTripBalances);
