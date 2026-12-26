@@ -5,6 +5,7 @@ import { ApiError } from "../utils/ApiError.js";
 import { Goal } from "../models/goal.model.js";
 import { Transaction } from "../models/transaction.model.js";
 import { Category } from "../models/category.model.js";
+import { checkGoalMilestone } from "../services/notification.service.js";
 
 // Helper function to format goal with progress details
 const formatGoalWithProgress = (goal) => {
@@ -175,6 +176,7 @@ const contributeToGoal = asyncHandler(async (req, res) => {
     }
 
     const contributionAmount = Number(amount);
+    const previousTotal = goal.currentTotal;
     goal.currentTotal += contributionAmount;
 
     if (goal.currentTotal >= goal.targetAmount) {
@@ -182,6 +184,11 @@ const contributeToGoal = asyncHandler(async (req, res) => {
     }
 
     await goal.save();
+
+    // Non-blocking goal milestone notification check
+    checkGoalMilestone(req.user, goal, previousTotal).catch((err) =>
+        console.error("Goal milestone check failed:", err)
+    );
 
     // If category_id is provided, automatically record a transaction for audit history
     let createdTransaction = null;

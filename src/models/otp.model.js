@@ -24,4 +24,7 @@ const otpSchema = new Schema(
     {timestamps:true}
 );
 
+// Automatically delete expired OTP documents once expire_time is reached
+otpSchema.index({ expire_time: 1 }, { expireAfterSeconds: 0 });
+
 export const OTP = mongoose.model("OTP", otpSchema);

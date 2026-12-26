@@ -6,6 +6,7 @@ import { Transaction } from "../models/transaction.model.js";
 import { Category } from "../models/category.model.js";
 import { Goal } from "../models/goal.model.js";
 import { uploadOnCloudinary, deleteOnCloudinary, removeLocalFile } from "../utils/cloudinary.js";
+import { checkBudgetAlerts } from "../services/notification.service.js";
 
 const addTransaction = asyncHandler(async (req, res) => {
     const {
@@ -126,6 +127,13 @@ const addTransaction = asyncHandler(async (req, res) => {
         .populate("category_id", "categoryName type icon color")
         .populate("goal_id", "goalName targetAmount currentTotal")
         .populate("paidBy", "fullName email");
+
+    // Non-blocking budget alert check for expense transactions
+    if (type.toLowerCase() === "expense") {
+        checkBudgetAlerts(req.user, category_id).catch((err) =>
+            console.error("Budget alert check failed:", err)
+        );
+    }
 
     return res
         .status(201)
