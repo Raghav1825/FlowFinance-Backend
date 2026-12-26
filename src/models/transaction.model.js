@@ -41,6 +41,14 @@ const transactionSchema = new Schema(
             type:Schema.Types.ObjectId,
             ref:"User"
         },
+        account_id:{
+            type:Schema.Types.ObjectId,
+            ref:"Account"
+        },
+        toAccount_id:{
+            type:Schema.Types.ObjectId,
+            ref:"Account"
+        },
         date:{
             type:Date,
             required:[true,"Transaction date is required"],

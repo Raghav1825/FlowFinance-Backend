@@ -5,8 +5,33 @@ import { ApiError } from "../utils/ApiError.js";
 import { Transaction } from "../models/transaction.model.js";
 import { Category } from "../models/category.model.js";
 import { Goal } from "../models/goal.model.js";
+import { Account } from "../models/account.model.js";
 import { uploadOnCloudinary, deleteOnCloudinary, removeLocalFile } from "../utils/cloudinary.js";
 import { checkBudgetAlerts } from "../services/notification.service.js";
+
+// Helper to apply (multiplier = 1) or revert (multiplier = -1) account balance changes
+const applyAccountBalanceDelta = async ({ type, amount, account_id, toAccount_id }, multiplier = 1) => {
+    const numericAmount = Number(amount);
+    if (!numericAmount || (!account_id && !toAccount_id)) return;
+
+    const ops = [];
+    if (type === "income" && account_id) {
+        ops.push(Account.findByIdAndUpdate(account_id, { $inc: { balance: numericAmount * multiplier } }));
+    } else if (type === "expense" && account_id) {
+        ops.push(Account.findByIdAndUpdate(account_id, { $inc: { balance: -numericAmount * multiplier } }));
+    } else if (type === "transfer") {
+        if (account_id) {
+            ops.push(Account.findByIdAndUpdate(account_id, { $inc: { balance: -numericAmount * multiplier } }));
+        }
+        if (toAccount_id) {
+            ops.push(Account.findByIdAndUpdate(toAccount_id, { $inc: { balance: numericAmount * multiplier } }));
+        }
+    }
+
+    if (ops.length > 0) {
+        await Promise.all(ops);
+    }
+};
 
 const addTransaction = asyncHandler(async (req, res) => {
     const {
@@ -19,6 +44,8 @@ const addTransaction = asyncHandler(async (req, res) => {
         goal_id,
         trip_id,
         paidBy,
+        account_id,
+        toAccount_id,
         splitType,
         splits
     } = req.body;
@@ -97,6 +124,30 @@ const addTransaction = asyncHandler(async (req, res) => {
         }
     }
 
+    // Verify optional accounts belong to the user
+    if (account_id) {
+        if (!mongoose.isValidObjectId(account_id)) {
+            abortWithError(400, "Invalid account_id");
+        }
+        const account = await Account.findOne({ _id: account_id, user_id: req.user._id });
+        if (!account) {
+            abortWithError(404, "Account not found");
+        }
+    }
+
+    if (toAccount_id) {
+        if (!mongoose.isValidObjectId(toAccount_id)) {
+            abortWithError(400, "Invalid toAccount_id");
+        }
+        if (account_id && account_id.toString() === toAccount_id.toString()) {
+            abortWithError(400, "Source and destination accounts cannot be the same");
+        }
+        const toAccount = await Account.findOne({ _id: toAccount_id, user_id: req.user._id });
+        if (!toAccount) {
+            abortWithError(404, "Destination account not found");
+        }
+    }
+
     // Handle receipt/bill image upload to Cloudinary if provided
     let bill_image;
     if (localFilePath) {
@@ -118,14 +169,26 @@ const addTransaction = asyncHandler(async (req, res) => {
         goal_id: goal_id || undefined,
         trip_id: trip_id || undefined,
         paidBy: paidBy || req.user._id,
+        account_id: account_id || undefined,
+        toAccount_id: toAccount_id || undefined,
         bill_image: bill_image || undefined,
         splitType: splitType || undefined,
         splits: Array.isArray(parsedSplits) ? parsedSplits : []
     });
 
+    // Update linked account balance(s) if provided
+    await applyAccountBalanceDelta({
+        type: transaction.type,
+        amount: transaction.amount,
+        account_id: transaction.account_id,
+        toAccount_id: transaction.toAccount_id
+    }, 1);
+
     const populatedTransaction = await Transaction.findById(transaction._id)
         .populate("category_id", "categoryName type icon color")
         .populate("goal_id", "goalName targetAmount currentTotal")
+        .populate("account_id", "accountName type icon color")
+        .populate("toAccount_id", "accountName type icon color")
         .populate("paidBy", "fullName email");
 
     // Non-blocking budget alert check for expense transactions
@@ -483,6 +546,8 @@ const getTransactionById = asyncHandler(async (req, res) => {
     })
         .populate("category_id", "categoryName type icon color")
         .populate("goal_id", "goalName targetAmount currentTotal")
+        .populate("account_id", "accountName type icon color")
+        .populate("toAccount_id", "accountName type icon color")
         .populate("paidBy", "fullName email")
         .populate("splits.user_id", "fullName email");
 
@@ -513,6 +578,8 @@ const updateTransaction = asyncHandler(async (req, res) => {
         goal_id,
         trip_id,
         paidBy,
+        account_id,
+        toAccount_id,
         splitType,
         splits
     } = req.body;
@@ -606,12 +673,60 @@ const updateTransaction = asyncHandler(async (req, res) => {
         updates.splits = Array.isArray(parsedSplits) ? parsedSplits : [];
     }
 
+    if (account_id !== undefined) {
+        if (account_id === null || account_id === "") {
+            updates.account_id = null;
+        } else {
+            if (!mongoose.isValidObjectId(account_id)) {
+                throw new ApiError(400, "Invalid account_id");
+            }
+            const account = await Account.findOne({ _id: account_id, user_id: req.user._id });
+            if (!account) {
+                throw new ApiError(404, "Account not found");
+            }
+            updates.account_id = account_id;
+        }
+    }
+
+    if (toAccount_id !== undefined) {
+        if (toAccount_id === null || toAccount_id === "") {
+            updates.toAccount_id = null;
+        } else {
+            if (!mongoose.isValidObjectId(toAccount_id)) {
+                throw new ApiError(400, "Invalid toAccount_id");
+            }
+            const toAccount = await Account.findOne({ _id: toAccount_id, user_id: req.user._id });
+            if (!toAccount) {
+                throw new ApiError(404, "Destination account not found");
+            }
+            updates.toAccount_id = toAccount_id;
+        }
+    }
+
+    const oldBalanceSnapshot = {
+        type: transaction.type,
+        amount: transaction.amount,
+        account_id: transaction.account_id,
+        toAccount_id: transaction.toAccount_id
+    };
+
     Object.assign(transaction, updates);
     await transaction.save();
+
+    // Revert old account balance effect and apply the updated effect
+    await applyAccountBalanceDelta(oldBalanceSnapshot, -1);
+    await applyAccountBalanceDelta({
+        type: transaction.type,
+        amount: transaction.amount,
+        account_id: transaction.account_id,
+        toAccount_id: transaction.toAccount_id
+    }, 1);
 
     const updatedTransaction = await Transaction.findById(transactionId)
         .populate("category_id", "categoryName type icon color")
         .populate("goal_id", "goalName targetAmount currentTotal")
+        .populate("account_id", "accountName type icon color")
+        .populate("toAccount_id", "accountName type icon color")
         .populate("paidBy", "fullName email");
 
     return res
@@ -645,6 +760,14 @@ const deleteTransaction = asyncHandler(async (req, res) => {
     if (transaction.bill_image) {
         await deleteOnCloudinary(transaction.bill_image);
     }
+
+    // Revert linked account balance(s) before deleting
+    await applyAccountBalanceDelta({
+        type: transaction.type,
+        amount: transaction.amount,
+        account_id: transaction.account_id,
+        toAccount_id: transaction.toAccount_id
+    }, -1);
 
     await Transaction.findByIdAndDelete(transactionId);
 
