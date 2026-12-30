@@ -493,7 +493,7 @@ const deleteAccount = asyncHandler(async (req, res) => {
 
 // Update Preferences Controller
 const updatePreferences = asyncHandler(async (req, res) => {
-    const { budgetAlerts, weeklySummary, goalMilestones, notification } = req.body;
+    const { budgetAlerts, weeklySummary, goalMilestones, notification, currency, preferences } = req.body;
 
     const user = await User.findById(req.user._id);
 
@@ -514,6 +514,19 @@ const updatePreferences = asyncHandler(async (req, res) => {
     }
     if (newGoalMilestones !== undefined) {
         user.notification.goalMilestones = Boolean(newGoalMilestones);
+    }
+
+    const newCurrency = currency !== undefined ? currency : preferences?.currency;
+    if (newCurrency !== undefined) {
+        if (typeof newCurrency !== "string" || !newCurrency.trim()) {
+            throw new ApiError(400, "currency must be a valid 3-letter ISO currency code");
+        }
+        const normalizedCurrency = newCurrency.trim().toUpperCase();
+        const supportedCurrencies = Intl.supportedValuesOf("currency");
+        if (!supportedCurrencies.includes(normalizedCurrency)) {
+            throw new ApiError(400, `Unsupported currency code: ${normalizedCurrency}`);
+        }
+        user.preferences.currency = normalizedCurrency;
     }
 
     await user.save({ validateBeforeSave: false });

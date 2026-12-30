@@ -28,4 +28,7 @@ const insightSchema = new Schema(
     {timestamps:true}
 );
 
+// Automatically delete insight documents 24 hours after creation
+insightSchema.index({ createdAt: 1 }, { expireAfterSeconds: 86400 });
+
 export const Insight = mongoose.model("Insight", insightSchema);

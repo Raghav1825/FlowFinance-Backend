@@ -17,7 +17,11 @@ const VALID_SCHEMA_INSIGHT_TYPES = [
     "GeneralAdvice"
 ];
 
-const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+
+// Cooldown between AI insight generations (in hours).
+// Default: 24 hours. Set INSIGHT_COOLDOWN_HOURS=0 in .env to disable during testing.
+const INSIGHT_COOLDOWN_HOURS = Number(process.env.INSIGHT_COOLDOWN_HOURS ?? 24);
 
 // Helper to get the date window for Monthly (last 30 days) or Weekly (last 7 days)
 const getDateWindow = (requestType) => {
@@ -101,6 +105,47 @@ const generateInsight = asyncHandler(async (req, res) => {
             400,
             `insightType must be one of: ${VALID_REQUEST_TYPES.join(", ")}`
         );
+    }
+
+    // ------------------------------------------------------------------
+    // Cooldown Check — Return cached insight if within cooldown window
+    // ------------------------------------------------------------------
+    if (INSIGHT_COOLDOWN_HOURS > 0) {
+        const cooldownMs = INSIGHT_COOLDOWN_HOURS * 60 * 60 * 1000;
+        const cooldownSince = new Date(Date.now() - cooldownMs);
+
+        const cooldownFilter = {
+            user_id: req.user._id,
+            createdAt: { $gte: cooldownSince }
+        };
+
+        if (insightType === "Goal") {
+            if (!goalId || !mongoose.isValidObjectId(goalId)) {
+                throw new ApiError(400, "A valid goalId is required for Goal insights");
+            }
+            cooldownFilter.insightType = "GoalMilestone";
+            cooldownFilter.reference_id = goalId;
+        } else {
+            cooldownFilter.insightType = { $in: ["GeneralAdvice", "BudgetWarning"] };
+        }
+
+        const recentInsight = await Insight.findOne(cooldownFilter).sort({ createdAt: -1 });
+        if (recentInsight) {
+            const elapsedMs = Date.now() - new Date(recentInsight.createdAt).getTime();
+            const remainingMs = Math.max(0, cooldownMs - elapsedMs);
+            const remainingHours = Math.floor(remainingMs / (60 * 60 * 1000));
+            const remainingMinutes = Math.ceil((remainingMs % (60 * 60 * 1000)) / (60 * 1000));
+
+            return res
+                .status(200)
+                .json(
+                    new ApiResponse(
+                        200,
+                        `Showing cached insight. You can generate a new one in ${remainingHours}h ${remainingMinutes}m.`,
+                        recentInsight
+                    )
+                );
+        }
     }
 
     const userObjectId = new mongoose.Types.ObjectId(req.user._id);
@@ -369,10 +414,18 @@ Keep the tone supportive, clear, and free of jargon.`;
         }
     } catch (error) {
         console.error("Gemini AI generation error:", error);
-        throw new ApiError(
-            502,
-            error?.message || "Failed to generate financial insight from AI service"
-        );
+
+        let cleanMessage = "Failed to generate financial insight from AI service. Please try again later.";
+        if (error?.message) {
+            try {
+                const parsed = JSON.parse(error.message);
+                cleanMessage = parsed?.error?.message || cleanMessage;
+            } catch {
+                cleanMessage = error.message;
+            }
+        }
+
+        throw new ApiError(502, cleanMessage);
     }
 
     // ------------------------------------------------------------------

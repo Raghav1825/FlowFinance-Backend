@@ -46,6 +46,14 @@ const userSchema = new Schema(
                 default: true 
             }
         },
+        preferences:{
+            currency: {
+                type: String,
+                default: "INR",
+                uppercase: true,
+                trim: true
+            }
+        },
         refreshToken:{
             type:String
         }
