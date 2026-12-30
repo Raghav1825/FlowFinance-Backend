@@ -683,15 +683,75 @@ const settleUp = asyncHandler(async (req, res) => {
         throw new ApiError(400, "Both paidBy and paidTo must be members of the trip");
     }
 
+    const currentUserId = req.user._id.toString();
+    if (currentUserId !== paidBy.toString() && currentUserId !== paidTo.toString()) {
+        throw new ApiError(403, "Only the payer (paidBy) or receiver (paidTo) can record this settlement");
+    }
+
     if (amount === undefined || amount === null || isNaN(amount) || Number(amount) <= 0) {
         throw new ApiError(400, "amount is required and must be a positive number");
+    }
+
+    // Prevent overpayments by checking current net balances for payer and receiver
+    const tripObjectId = new mongoose.Types.ObjectId(tripId);
+    const [paidCredits, splitDebits, settlementCredits, settlementDebits] = await Promise.all([
+        Transaction.aggregate([
+            { $match: { trip_id: tripObjectId, paidBy: { $ne: null } } },
+            { $group: { _id: "$paidBy", totalPaid: { $sum: "$amount" } } }
+        ]),
+        Transaction.aggregate([
+            { $match: { trip_id: tripObjectId } },
+            { $unwind: "$splits" },
+            { $group: { _id: "$splits.user_id", totalOwed: { $sum: "$splits.amountOwed" } } }
+        ]),
+        Settlement.aggregate([
+            { $match: { trip_id: tripObjectId, status: "COMPLETED" } },
+            { $group: { _id: "$paidBy", totalPaid: { $sum: "$amount" } } }
+        ]),
+        Settlement.aggregate([
+            { $match: { trip_id: tripObjectId, status: "COMPLETED" } },
+            { $group: { _id: "$paidTo", totalReceived: { $sum: "$amount" } } }
+        ])
+    ]);
+
+    const balancesCents = new Map();
+    const addCents = (uid, delta) => {
+        if (!uid) return;
+        const id = uid.toString();
+        balancesCents.set(id, (balancesCents.get(id) || 0) + Math.round(Number(delta) * 100));
+    };
+
+    paidCredits.forEach((item) => addCents(item._id, item.totalPaid));
+    splitDebits.forEach((item) => addCents(item._id, -item.totalOwed));
+    settlementCredits.forEach((item) => addCents(item._id, item.totalPaid));
+    settlementDebits.forEach((item) => addCents(item._id, -item.totalReceived));
+
+    const payerBalanceCents = balancesCents.get(paidBy.toString()) || 0;
+    const receiverBalanceCents = balancesCents.get(paidTo.toString()) || 0;
+
+    if (payerBalanceCents >= 0) {
+        throw new ApiError(400, "Payer does not owe any money in this trip");
+    }
+
+    if (receiverBalanceCents <= 0) {
+        throw new ApiError(400, "Receiver is not owed any money in this trip");
+    }
+
+    const maxAllowedCents = Math.min(Math.abs(payerBalanceCents), receiverBalanceCents);
+    const settlementCents = Math.round(Number(amount) * 100);
+
+    if (settlementCents > maxAllowedCents) {
+        throw new ApiError(
+            400,
+            `Settlement amount (${(settlementCents / 100).toFixed(2)}) exceeds the maximum owed amount (${(maxAllowedCents / 100).toFixed(2)})`
+        );
     }
 
     const settlement = await Settlement.create({
         trip_id: tripId,
         paidBy,
         paidTo,
-        amount: Math.round(Number(amount) * 100) / 100,
+        amount: settlementCents / 100,
         status: "COMPLETED"
     });
 
